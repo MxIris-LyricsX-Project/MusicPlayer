@@ -94,6 +94,7 @@ let package = Package(
             name: "MusicPlayerTests",
             dependencies: [
                 .target(name: "MusicPlayer"),
+                .product(name: "MediaRemoteAdapter", package: "mediaremote-adapter"),
             ],
         ),
     ],

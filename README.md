@@ -42,7 +42,7 @@ Unified API for music players.
 
 #### Universal
 
-- SystemMedia: System-wide Now Playing. Its `name` is the known player the current track plays in (`.appleMusic` while Music plays), and `nil` for any other app; its `playerBundleID` is the bundle identifier of the app the current track plays in, whichever app that is.
+- SystemMedia: System-wide Now Playing. Its `name` is the known player the current track plays in (`.appleMusic` while Music plays), and `nil` for any other app; its `playerBundleID` is the bundle identifier of the app the current track plays in, whichever app that is. Given `allowsApplicationBundleIdentifiers`, it follows those apps even while another app holds the system's Now Playing, such as a browser tab playing on top of them (macOS 15.4 and later, through mediaremote-adapter).
   - [x] macOS
   - [x] iOS (jailbroken device only) (test needed)
   - [ ] Windows (via [SMTC](https://docs.microsoft.com/en-us/uwp/api/windows.media.systemmediatransportcontrols))

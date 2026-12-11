@@ -5,6 +5,26 @@ import Combine
 import MediaRemotePrivate
 import MediaRemoteAdapter
 
+/// What `SystemMedia` needs from mediaremote-adapter's `MediaController`, so
+/// tests can stand in for the Perl processes behind it.
+protocol SystemMediaAdapter: AnyObject {
+    var onTrackInfoReceived: ((TrackInfo?, [String: Any]?) -> Void)? { get set }
+    var onPlaybackStateReceived: ((Int?) -> Void)? { get set }
+    var onListenerTerminated: (() -> Void)? { get set }
+    var debugDumpEnabled: Bool { get set }
+    func startListening()
+    func stopListening()
+    func updatePlayerState(userInfo: [String: Any])
+    func play()
+    func pause()
+    func togglePlayPause()
+    func nextTrack()
+    func previousTrack()
+    func setTime(seconds: Double)
+}
+
+extension MediaController: SystemMediaAdapter {}
+
 extension MusicPlayers {
     public final class SystemMedia: ObservableObject {
         public static var available: Bool {
@@ -22,17 +42,19 @@ extension MusicPlayers {
             }
         }()
 
-        private lazy var adapterController: MediaController = .init(bundleIdentifiers: allowsApplicationBundleIdentifiers) {
+        private let makeAdapter: ([String]) -> SystemMediaAdapter
+
+        private lazy var adapterController: SystemMediaAdapter = makeAdapter(allowsApplicationBundleIdentifiers) {
             didSet {
                 oldValue.stopListening()
                 setupAdapterController()
-                adapterController.startListening()
+                startListener(adapterController)
             }
         }
 
         public var allowsApplicationBundleIdentifiers: [String] {
             didSet {
-                adapterController = .init(bundleIdentifiers: allowsApplicationBundleIdentifiers)
+                adapterController = makeAdapter(allowsApplicationBundleIdentifiers)
             }
         }
 
@@ -55,7 +77,45 @@ extension MusicPlayers {
         /// player or not. Written and cleared with `currentTrackPlayerName`.
         private var currentTrackPlayerBundleID: String?
 
-        public init?(allowsApplicationBundleIdentifiers: [String] = []) {
+        /// How long to wait before starting the adapter's listener again
+        /// after its process exited.
+        var listenerRestartInitialDelay: TimeInterval = 1
+
+        /// The wait before the last restart of the listener; 0 before any.
+        private var listenerRestartDelay: TimeInterval = 0
+
+        /// When the current listener started.
+        private var listenerStartDate = Date.distantPast
+
+        /// A listener that exits sooner than this after starting is restarted
+        /// after twice the previous wait.
+        static let listenerSteadyRunDuration: TimeInterval = 10
+
+        static let maximumListenerRestartDelay: TimeInterval = 60
+
+        /// The wait before restarting a listener that ran for `runDuration`,
+        /// given the wait before its own start (0 before any restart): the
+        /// initial wait after a steady run, otherwise twice the previous
+        /// one, never more than `maximumListenerRestartDelay`.
+        static func listenerRestartDelay(
+            afterRunning runDuration: TimeInterval,
+            previousDelay: TimeInterval,
+            initialDelay: TimeInterval
+        ) -> TimeInterval {
+            guard runDuration < listenerSteadyRunDuration, previousDelay > 0 else {
+                return initialDelay
+            }
+            return min(previousDelay * 2, maximumListenerRestartDelay)
+        }
+
+        public convenience init?(allowsApplicationBundleIdentifiers: [String] = []) {
+            self.init(allowsApplicationBundleIdentifiers: allowsApplicationBundleIdentifiers) {
+                MediaController(bundleIdentifiers: $0)
+            }
+        }
+
+        init?(allowsApplicationBundleIdentifiers: [String], makeAdapter: @escaping ([String]) -> SystemMediaAdapter) {
+            self.makeAdapter = makeAdapter
             self.allowsApplicationBundleIdentifiers = allowsApplicationBundleIdentifiers
             if usesAdapter {
                 setupAdapterController()
@@ -66,8 +126,8 @@ extension MusicPlayers {
                 // change is logged to the host's console with the full source
                 // dictionary, including fields this adapter normally drops.
                 adapterController.debugDumpEnabled = false
-                adapterController.startListening()
-                adapterController.updatePlayerState(userInfo: ["setSystemPlaybackState": true])
+                startListener(adapterController)
+                adapterController.updatePlayerState(userInfo: [:])
             } else {
                 guard Self.available else { return nil }
 
@@ -108,6 +168,33 @@ extension MusicPlayers {
                 guard let self else { return }
                 _handleNowPlayingApplicationPlaybackStateDidChange(for: $0)
             }
+            let adapter = adapterController
+            adapter.onListenerTerminated = { [weak self, weak adapter] in
+                // A replaced adapter's listener was stopped on purpose.
+                guard let self, let adapter, adapter === adapterController else { return }
+                restartListener(adapter)
+            }
+        }
+
+        private func startListener(_ adapter: SystemMediaAdapter) {
+            listenerStartDate = Date()
+            adapter.startListening()
+        }
+
+        /// The listener's Perl process can exit — killed, or crashed — and
+        /// nothing else starts it again, which leaves the host with only its
+        /// poll. Start it again, waiting twice as long each time it exits
+        /// soon after starting.
+        private func restartListener(_ adapter: SystemMediaAdapter) {
+            listenerRestartDelay = Self.listenerRestartDelay(
+                afterRunning: Date().timeIntervalSince(listenerStartDate),
+                previousDelay: listenerRestartDelay,
+                initialDelay: listenerRestartInitialDelay
+            )
+            DispatchQueue.main.asyncAfter(deadline: .now() + listenerRestartDelay) { [weak self, weak adapter] in
+                guard let self, let adapter, adapter === adapterController else { return }
+                startListener(adapter)
+            }
         }
 
         private func clearCurrentTrack() {
@@ -122,8 +209,13 @@ extension MusicPlayers {
                 clearCurrentTrack()
                 return
             }
-            if userInfo?["setSystemPlaybackState"] != nil {
-                systemPlaybackState = trackInfo.isPlaying == true ? .playing : .paused
+            // Every report says whether the app is playing; take it each time.
+            // A play or pause whose notification never came then lands with
+            // the next report, which the host polls for every second, and a
+            // stopped state no longer outlives the track coming back. With an
+            // allowlist the adapter reports playing only this way.
+            if let isPlaying = trackInfo.isPlaying {
+                systemPlaybackState = isPlaying ? .playing : .paused
             }
             _handleNowPlayingInfoDidChange(for: MRNowPlayingInfo(dict: trackInfo.asDictionary))
         }
@@ -332,7 +424,7 @@ extension MusicPlayers.SystemMedia: MusicPlayerProtocol {
 
     public func updatePlayerState() {
         if usesAdapter {
-            adapterController.updatePlayerState()
+            adapterController.updatePlayerState(userInfo: [:])
         } else {
             MRMediaRemoteGetNowPlayingClient_?(DispatchQueue.playerUpdate) { [weak self] client in
                 guard let self, let client else { return }
