@@ -54,7 +54,7 @@ let package = Package(
             ),
             remote: .package(
                 url: "https://github.com/MxIris-LyricsX-Project/mediaremote-adapter",
-                exact: "0.1.7"
+                exact: "0.1.8"
             )
         ),
         
