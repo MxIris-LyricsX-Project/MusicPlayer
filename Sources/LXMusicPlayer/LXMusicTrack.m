@@ -40,7 +40,19 @@
 }
 
 - (NSImage *)artworkGetter {
-    return ((MusicTrack *)self.originalTrack).artworks.firstObject.data;
+    id rawData = ((MusicTrack *)self.originalTrack).artworks.firstObject.data;
+    if ([rawData isKindOfClass:NSImage.class]) {
+        return rawData;
+    }
+    if ([rawData isKindOfClass:NSAppleEventDescriptor.class]) {
+        NSData *bytes = ((NSAppleEventDescriptor *)rawData).data;
+        return bytes.length > 0 ? [[NSImage alloc] initWithData:bytes] : nil;
+    }
+    if ([rawData isKindOfClass:NSData.class]) {
+        NSData *bytes = (NSData *)rawData;
+        return bytes.length > 0 ? [[NSImage alloc] initWithData:bytes] : nil;
+    }
+    return nil;
 }
 
 @end
@@ -168,8 +180,8 @@
     NSString *key = self.class.NAME##Key;\
     if (key && [obj respondsToSelector:NSSelectorFromString(key)]) {\
         v = [obj valueForKey:key];\
-    } else if ([obj respondsToSelector:@selector(NAME##Getter)]) {\
-        v = [obj valueForKey:NSStringize(NAME##Getter)];\
+    } else if ([self respondsToSelector:@selector(NAME##Getter)]) {\
+        v = [self valueForKey:NSStringize(NAME##Getter)];\
     }\
     super.NAME = v ?: (id)NSNull.null;\
     return v;
