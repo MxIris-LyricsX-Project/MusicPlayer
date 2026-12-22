@@ -135,7 +135,7 @@ struct ListenerRestartDelayTests {
 /// Hands `SystemMedia` a new stand-in adapter each time it asks for one, and
 /// keeps the latest.
 @MainActor
-private final class StandInAdapters {
+final class StandInAdapters {
     private(set) var all: [StandInAdapter] = []
 
     var current: StandInAdapter {
@@ -151,7 +151,7 @@ private final class StandInAdapters {
     }
 }
 
-private final class StandInAdapter: SystemMediaAdapter {
+final class StandInAdapter: SystemMediaAdapter {
     var onTrackInfoReceived: ((TrackInfo?, [String: Any]?) -> Void)?
     var onPlaybackStateReceived: ((Int?) -> Void)?
     var onListenerTerminated: (() -> Void)?
