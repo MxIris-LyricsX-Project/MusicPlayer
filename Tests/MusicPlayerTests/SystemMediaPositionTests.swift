@@ -129,6 +129,37 @@ struct SystemMediaPositionTests {
         #expect(abs(error) < 0.3, "off by \(error) s")
     }
 
+    /// When playing begins is only a guess from when the player said so: QQ
+    /// Music said it 0.64 s before a song began, and then reported nothing
+    /// but the one position for four minutes.
+    @Test("the first report after a guessed start is taken")
+    func firstReportReplacesGuessedStart() async throws {
+        report(elapsed: 100, at: 100)
+        report(elapsed: 0, at: 160, isPlaying: false, title: "Next Song")
+        report(elapsed: 0, at: 160, title: "Next Song")
+        let playbackBegan = Date(timeIntervalSinceNow: 0.64)
+        try await Task.sleep(nanoseconds: 1_700_000_000)
+        adapters.current.report(.track(
+            "Next Song",
+            isPlaying: true,
+            elapsed: 1,
+            sampledAt: playbackBegan.addingTimeInterval(1)
+        ))
+
+        let error = systemMedia.playbackState.time - Date().timeIntervalSince(playbackBegan)
+        #expect(abs(error) < 0.3, "off by \(error) s")
+    }
+
+    @Test("a report a second low does not replace a guessed start")
+    func lowReportDoesNotReplaceGuessedStart() {
+        report(elapsed: 100, at: 100)
+        report(elapsed: 100, at: 100, isPlaying: false)
+        report(elapsed: 100, at: 100)
+        report(elapsed: 159, at: 160)
+
+        expectPosition(lateBy: 0)
+    }
+
     /// A report that `elapsed` had played `offset` seconds after `songStart`.
     private func report(elapsed: TimeInterval, at offset: TimeInterval, isPlaying: Bool = true, title: String = "Song") {
         adapters.current.report(.track(
