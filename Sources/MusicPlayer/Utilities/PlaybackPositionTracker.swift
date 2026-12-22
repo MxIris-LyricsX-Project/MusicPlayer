@@ -23,7 +23,10 @@ struct PlaybackPositionSample: Equatable {
 /// report taken after a seek until the next song.
 ///
 /// So a report further ahead counts at once, since reports err by being low,
-/// and one further back counts when the next report agrees with it.
+/// and one further back counts when the next report agrees with it. After a
+/// pause the position is only a guess, from when the player said it plays
+/// again, so there the first report counts either way, unless it is so far
+/// back that it may be one of the low ones.
 struct PlaybackPositionTracker {
     /// Differences up to this are the players' normal imprecision. It is what
     /// the scriptable players use too.
@@ -35,7 +38,13 @@ struct PlaybackPositionTracker {
     /// How close two reports have to be to agree with each other.
     static let agreementTolerance: TimeInterval = 0.25
 
+    /// How far back a report has to be to maybe be a whole second low.
+    static let lowReportThreshold: TimeInterval = 0.85
+
     private var lastSample: PlaybackPositionSample?
+
+    /// Whether the current position is a guess no report has replaced yet.
+    private var isGuess = false
 
     /// The timestamp of the last report made before playback resumed or was
     /// moved. The player keeps handing that report out until it makes a new
@@ -61,6 +70,7 @@ struct PlaybackPositionTracker {
     mutating func positionDidChange() {
         outdatedTimestamp = lastSample?.timestamp
         unconfirmedSample = nil
+        isGuess = true
     }
 
     /// The start date to go on with, given a new report and the current one.
@@ -70,8 +80,9 @@ struct PlaybackPositionTracker {
         }
         // Positive when the report is further back than the current position.
         let lag = sample.startDate.timeIntervalSince(current)
-        if abs(lag) >= Self.seekThreshold || lag < -Self.tolerance {
+        if abs(lag) >= Self.seekThreshold || lag < -Self.tolerance || (isGuess && lag < Self.lowReportThreshold) {
             unconfirmedSample = nil
+            isGuess = false
             return sample.startDate
         }
         guard lag > Self.tolerance else {
@@ -88,6 +99,7 @@ struct PlaybackPositionTracker {
             return current
         }
         self.unconfirmedSample = nil
+        isGuess = false
         return min(unconfirmedSample.startDate, sample.startDate)
     }
 }
