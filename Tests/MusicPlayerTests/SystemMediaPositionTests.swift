@@ -1,0 +1,164 @@
+import Foundation
+import MediaRemoteAdapter
+import Testing
+@testable import MusicPlayer
+
+/// Where `SystemMedia` puts the playback position, given what the player
+/// reports.
+///
+/// QQ Music reports whole seconds, and only now and then: when a song starts,
+/// around a pause, after a seek. One report in four or so is a whole second
+/// low. The numbers below are reports recorded from QQ Music 2026-12-22,
+/// moved to the time the test runs.
+@Suite(
+    "Playback position from the system's now playing",
+    .enabled(if: ProcessInfo.processInfo.isOperatingSystemAtLeast(
+        OperatingSystemVersion(majorVersion: 15, minorVersion: 4, patchVersion: 0)
+    ))
+)
+@MainActor
+struct SystemMediaPositionTests {
+    private let adapters = StandInAdapters()
+    private let systemMedia: MusicPlayers.SystemMedia
+
+    /// The moment playback would have started from 0 to be where it is now.
+    private let songStart = Date(timeIntervalSinceNow: -160)
+
+    init() throws {
+        systemMedia = try #require(adapters.makeSystemMedia())
+    }
+
+    /// A seek takes whatever QQ Music reports next. When that report is the
+    /// one that is a second low, the lyrics ran a second late until the next
+    /// song, because later reports were too close to count.
+    @Test("a report further ahead corrects one that was a second low")
+    func reportFurtherAheadIsTaken() {
+        report(elapsed: 0, at: -60)
+        report(elapsed: 117, at: 118.001)
+        report(elapsed: 120, at: 120.000)
+
+        expectPosition(lateBy: 0)
+    }
+
+    @Test("a report a second low does not move a good position")
+    func singleLowReportIsIgnored() {
+        report(elapsed: 109, at: 109)
+        report(elapsed: 117, at: 118.001)
+
+        expectPosition(lateBy: 0)
+    }
+
+    @Test("the poll repeating a low report does not confirm it")
+    func repeatedLowReportIsIgnored() {
+        report(elapsed: 109, at: 109)
+        for _ in 0 ..< 5 {
+            report(elapsed: 117, at: 118.001)
+        }
+
+        expectPosition(lateBy: 0)
+    }
+
+    @Test("two reports in a row that agree move the position back")
+    func agreeingReportsMoveBack() {
+        report(elapsed: 100, at: 100)
+        report(elapsed: 109, at: 110)
+        report(elapsed: 114, at: 115.05)
+
+        expectPosition(lateBy: 1)
+    }
+
+    @Test("reports within half a second leave the position alone")
+    func jitterIsIgnored() {
+        report(elapsed: 95, at: 95)
+        report(elapsed: 103, at: 102.78)
+        report(elapsed: 104.7, at: 105)
+        report(elapsed: 109.7, at: 110)
+
+        expectPosition(lateBy: 0)
+    }
+
+    /// Pausing in QQ Music itself does not make it report its position again,
+    /// so the report after the pause still carries the one from before.
+    @Test("a pause is not counted as playing", arguments: [0.8, 1.7])
+    func pauseIsNotCounted(pauseDuration: TimeInterval) async throws {
+        report(elapsed: 0, at: 0)
+        report(elapsed: 0, at: 0, isPlaying: false)
+        try await Task.sleep(nanoseconds: UInt64(pauseDuration * 1_000_000_000))
+        report(elapsed: 0, at: 0)
+        report(elapsed: 0, at: 0)
+
+        expectPosition(lateBy: pauseDuration)
+    }
+
+    @Test("a small step back asked for by the host stays")
+    func hostSeekStays() {
+        report(elapsed: 100, at: 100)
+        systemMedia.playbackTime -= 1
+        report(elapsed: 100, at: 100)
+
+        expectPosition(lateBy: 1)
+    }
+
+    @Test("a song that comes on while paused starts from its own position", arguments: [true, false])
+    func nextSongKeepsItsOwnPosition(isPlaying: Bool) {
+        report(elapsed: 100, at: 100)
+        report(elapsed: 100, at: 100, isPlaying: false)
+
+        report(elapsed: 0, at: 160, isPlaying: isPlaying, title: "Next Song")
+
+        #expect(systemMedia.currentTrack?.title == "Next Song")
+        #expect(systemMedia.playbackState.isPlaying == isPlaying)
+        #expect(abs(systemMedia.playbackState.time) < 0.3)
+    }
+
+    /// QQ Music reports the next song as paused at 0 first, and as playing up
+    /// to a second later without a new position. Counting from the first
+    /// report ran the lyrics that much early for the whole song.
+    @Test("a song counts from when it plays, not from when it is announced")
+    func songCountsFromWhenItPlays() async throws {
+        report(elapsed: 100, at: 100)
+        report(elapsed: 100, at: 100, isPlaying: false)
+        report(elapsed: 0, at: 160, isPlaying: false, title: "Next Song")
+        try await Task.sleep(nanoseconds: 800_000_000)
+        let playbackBegan = Date()
+        for _ in 0 ..< 3 {
+            report(elapsed: 0, at: 160, title: "Next Song")
+        }
+
+        let error = systemMedia.playbackState.time - Date().timeIntervalSince(playbackBegan)
+        #expect(abs(error) < 0.3, "off by \(error) s")
+    }
+
+    /// A report that `elapsed` had played `offset` seconds after `songStart`.
+    private func report(elapsed: TimeInterval, at offset: TimeInterval, isPlaying: Bool = true, title: String = "Song") {
+        adapters.current.report(.track(
+            title,
+            isPlaying: isPlaying,
+            elapsed: elapsed,
+            sampledAt: songStart.addingTimeInterval(offset)
+        ))
+    }
+
+    private func expectPosition(lateBy delay: TimeInterval, sourceLocation: SourceLocation = #_sourceLocation) {
+        let expectedPosition = Date().timeIntervalSince(songStart) - delay
+        let error = systemMedia.playbackState.time - expectedPosition
+        #expect(abs(error) < 0.3, "off by \(error) s", sourceLocation: sourceLocation)
+    }
+}
+
+extension TrackInfo {
+    static func track(_ title: String, isPlaying: Bool, elapsed: TimeInterval, sampledAt timestamp: Date) -> TrackInfo {
+        let payload: [String: Any] = [
+            "title": title,
+            "artist": "Artist",
+            "album": "Album",
+            "isPlaying": isPlaying,
+            "durationMicros": 296_000_000.0,
+            "elapsedTimeMicros": elapsed * 1_000_000,
+            "timestampEpochMicros": timestamp.timeIntervalSince1970 * 1_000_000,
+            "bundleIdentifier": "com.tencent.QQMusicMac",
+        ]
+        let data = try! JSONSerialization.data(withJSONObject: payload)
+        return try! JSONDecoder().decode(TrackInfo.self, from: data)
+    }
+}

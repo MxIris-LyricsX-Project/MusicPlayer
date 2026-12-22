@@ -60,6 +60,8 @@ extension MusicPlayers {
 
         private var systemPlaybackState: SystemPlaybackState?
 
+        private var positionTracker = PlaybackPositionTracker()
+
         // Track raw NowPlayingInfo artwork data so we can detect artwork-only
         // updates within the same track id. Some sources (notably iOS-on-Mac
         // apps and any app that lazy-loads artwork) deliver the new song's
@@ -237,10 +239,25 @@ extension MusicPlayers {
         }
 
         private func _handleNowPlayingInfoDidChange(for info: MRNowPlayingInfo) {
+            let newTrack = info.track
+            let trackWillChange = newTrack?.id != currentTrack?.id
+            let positionSample = info.positionSample
+            if trackWillChange {
+                positionTracker.reset()
+            }
+            defer { positionTracker.record(positionSample) }
+
             let newState: PlaybackState
+            /// Whether `newState` is already the outcome of weighing a small
+            /// difference, and not to be dropped for being small.
+            var isWeighed = false
             switch systemPlaybackState {
             case .playing:
-                if case .paused(let pausedTime) = playbackState {
+                if trackWillChange {
+                    // The position so far is the previous track's.
+                    newState = info.startTime.map(PlaybackState.playing) ?? .stopped
+                    isWeighed = true
+                } else if case .paused(let pausedTime) = playbackState {
                     // Resuming from pause. The dict's start time is `timestamp −
                     // elapsed`, and right after resume the timestamp is usually
                     // still the pre-resume sample, so `.playing.time` (= elapsed +
@@ -249,11 +266,18 @@ extension MusicPlayers {
                     // refresh corrects it. The paused time is the accurate resume
                     // position, so seed the playing clock from it instead.
                     newState = .playing(time: pausedTime)
+                    positionTracker.positionDidChange()
+                } else if let positionSample, case .playing(let start) = playbackState {
+                    newState = .playing(start: positionTracker.startDate(for: positionSample, current: start))
+                    isWeighed = true
                 } else {
                     newState = info.startTime.map(PlaybackState.playing) ?? .stopped
                 }
             case .paused:
-                if playbackState.isPlaying {
+                if trackWillChange {
+                    newState = .paused(time: info._elapsedTime ?? 0)
+                    isWeighed = true
+                } else if playbackState.isPlaying {
                     // Transitioning from playing → paused. The Now-Playing dict's
                     // elapsed time is the position sampled at its `_timestamp`,
                     // which is usually still from BEFORE the pause (the dict is
@@ -274,17 +298,17 @@ extension MusicPlayers {
             default:
                 newState = .stopped
             }
-            let stateApproxEqual = playbackState.approximateEqual(to: newState)
+            let stateApproxEqual = isWeighed
+                ? playbackState == newState
+                : playbackState.approximateEqual(to: newState)
 //            let oldStateDescription = String(describing: playbackState)
             if !stateApproxEqual {
                 playbackState = newState
             }
 
-            let newTrack = info.track
             let newArtworkData = info._artworkData
 //            let oldId = currentTrack?.id ?? "<nil>"
 //            let newId = newTrack?.id ?? "<nil>"
-            let trackWillChange = newTrack?.id != currentTrack?.id
             let artworkWillChange = newArtworkData != lastArtworkData
 //
 //            // Only probe MachO when the decision is interesting — every track-
@@ -379,6 +403,7 @@ extension MusicPlayers.SystemMedia: MusicPlayerProtocol {
                 MRMediaRemoteSetElapsedTime_?(newValue)
             }
             playbackState = playbackState.withTime(newValue)
+            positionTracker.positionDidChange()
         }
     }
 

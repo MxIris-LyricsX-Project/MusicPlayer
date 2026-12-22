@@ -191,6 +191,12 @@ struct MRNowPlayingInfo {
         return "NowPlaying-\(title)\(_album.map { "-\($0)" } ?? "")"
     }
 
+    /// The position the player sampled, if it says when it did.
+    var positionSample: PlaybackPositionSample? {
+        guard let _elapsedTime, let _timestamp else { return nil }
+        return PlaybackPositionSample(timestamp: _timestamp, elapsedTime: _elapsedTime)
+    }
+
     var startTime: Date? {
         if let _elapsedTime = _elapsedTime {
             if let _timestamp = _timestamp {
