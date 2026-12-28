@@ -61,6 +61,40 @@ struct SystemMediaAdapterStateTests {
         #expect(systemMedia.playbackState.isPlaying)
     }
 
+    /// QQ Music gives its tracks no identifier, and a cover's album is often
+    /// named after the song, as the original's is. Played one after the other
+    /// they were taken for one track, so a host kept the cover's lyrics on
+    /// screen while the original played.
+    @Test("a song with the title and album of the last one, by another artist, is a new track")
+    func sameTitleAndAlbumByAnotherArtistIsANewTrack() throws {
+        let adapters = StandInAdapters()
+        let systemMedia = try #require(adapters.makeSystemMedia())
+        try adapters.current.answerFirstRequest(
+            with: .track("很需要", artist: "Joysaaaa", album: "很需要", isPlaying: true)
+        )
+        let coverIdentifier = try #require(systemMedia.currentTrack?.id)
+
+        adapters.current.report(.track("很需要", artist: "颜人中", album: "很需要", isPlaying: true))
+
+        let originalTrack = try #require(systemMedia.currentTrack)
+        #expect(originalTrack.id != coverIdentifier)
+        #expect(originalTrack.artist == "颜人中")
+    }
+
+    /// LyricsX keeps preferences under this identifier, so its form is not
+    /// free to change.
+    @Test("a track its player gives no identifier is known by its title, artist and album")
+    func identifierNamesTitleArtistAndAlbum() throws {
+        let adapters = StandInAdapters()
+        let systemMedia = try #require(adapters.makeSystemMedia())
+
+        try adapters.current.answerFirstRequest(
+            with: .track("很需要", artist: "颜人中", album: "很需要专辑", isPlaying: true)
+        )
+
+        #expect(systemMedia.currentTrack?.id == "NowPlaying-很需要-颜人中-很需要专辑")
+    }
+
     @Test("the listener starts again after its process exits")
     func listenerRestartsAfterExit() async throws {
         let adapters = StandInAdapters()
@@ -193,11 +227,16 @@ final class StandInAdapter: SystemMediaAdapter {
 
 extension TrackInfo {
     /// A track ten seconds in, as the adapter reports it.
-    static func track(_ title: String, isPlaying: Bool) -> TrackInfo {
+    static func track(
+        _ title: String,
+        artist: String = "Artist",
+        album: String = "Album",
+        isPlaying: Bool
+    ) -> TrackInfo {
         let payload: [String: Any] = [
             "title": title,
-            "artist": "Artist",
-            "album": "Album",
+            "artist": artist,
+            "album": album,
             "isPlaying": isPlaying,
             "durationMicros": 240_000_000.0,
             "elapsedTimeMicros": 10_000_000.0,

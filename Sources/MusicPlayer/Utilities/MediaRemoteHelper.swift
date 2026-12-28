@@ -171,24 +171,17 @@ struct MRNowPlayingInfo {
         if let uniqueIdentifier = _uniqueIdentifier {
             return uniqueIdentifier.description
         }
-        #if os(macOS)
-        if isiOSAppOnMac {
-            // iOS-on-Mac apps that lack `kMRMediaRemoteNowPlayingInfoUniqueIdentifier`
-            // (e.g. QQMusic) rotate a lyric ticker through the title field.
-            // Keying on recovered title + artist pulls the stable song name
-            // from the em-dash field instead, with album as final discriminator.
-            let resolved = resolvedTitleArtist
-            guard let title = resolved.title else { return nil }
-            var components: [String] = ["NowPlaying", title]
-            if let artist = resolved.artist { components.append(artist) }
-            if let album = _album { components.append(album) }
-            return components.joined(separator: "-")
-        }
-        #endif
-        guard let title = _title else {
+        // A player that gives its tracks no identifier (QQ Music) leaves only
+        // what it says about them. The artist has to be part of it: a cover's
+        // album is often named after the song, as the original's is, and
+        // without the artist the two are one track. For iOS-on-Mac apps, which
+        // rotate a lyric ticker through the title or artist field, both come
+        // from the field that holds the stable names.
+        let resolved = resolvedTitleArtist
+        guard let title = resolved.title else {
             return nil
         }
-        return "NowPlaying-\(title)\(_album.map { "-\($0)" } ?? "")"
+        return ["NowPlaying", title, resolved.artist, _album].compactMap { $0 }.joined(separator: "-")
     }
 
     /// The position the player sampled, if it says when it did.
