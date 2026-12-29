@@ -6,10 +6,11 @@ import Testing
 /// Where `SystemMedia` puts the playback position, given what the player
 /// reports.
 ///
-/// QQ Music reports whole seconds, and only now and then: when a song starts,
-/// around a pause, after a seek. One report in four or so is a whole second
-/// low. The numbers below are reports recorded from QQ Music 2026-12-22,
-/// moved to the time the test runs.
+/// QQ Music reports whole seconds, once a second, but the system only passes on
+/// the ones that are more than about a second from the last it passed on: when
+/// a song starts, around a pause, after a seek, and now and then one that is a
+/// whole second low. The numbers below are reports recorded from QQ Music
+/// 2026-12-22 and 2026-12-29, moved to the time the test runs.
 @Suite(
     "Playback position from the system's now playing",
     .enabled(if: ProcessInfo.processInfo.isOperatingSystemAtLeast(
@@ -69,6 +70,7 @@ struct SystemMediaPositionTests {
 
     @Test("reports within half a second leave the position alone")
     func jitterIsIgnored() {
+        report(elapsed: 0, at: 0)
         report(elapsed: 95, at: 95)
         report(elapsed: 103, at: 102.78)
         report(elapsed: 104.7, at: 105)
@@ -92,6 +94,7 @@ struct SystemMediaPositionTests {
 
     @Test("a small step back asked for by the host stays")
     func hostSeekStays() {
+        report(elapsed: 0, at: 0)
         report(elapsed: 100, at: 100)
         systemMedia.playbackTime -= 1
         report(elapsed: 100, at: 100)
@@ -152,6 +155,7 @@ struct SystemMediaPositionTests {
 
     @Test("a report a second low does not replace a guessed start")
     func lowReportDoesNotReplaceGuessedStart() {
+        report(elapsed: 0, at: 0)
         report(elapsed: 100, at: 100)
         report(elapsed: 100, at: 100, isPlaying: false)
         report(elapsed: 100, at: 100)
@@ -160,13 +164,77 @@ struct SystemMediaPositionTests {
         expectPosition(lateBy: 0)
     }
 
+    // MARK: Joining a song midway
+
+    /// LyricsX updated itself and started again halfway through a song,
+    /// 2026-12-29. All the system still had was QQ Music's 53, reported when
+    /// 54.19 seconds had played, and the lyrics ran 1.19 s late to the end of
+    /// the song. A report is up to 1.2 s low and never high, so the middle of
+    /// that is off by 0.6 s at most.
+    @Test("a song joined midway is at most 0.6 s off", arguments: [0, 0.32, 1.19])
+    func songJoinedMidwayAllowsForLowReport(reportLag: TimeInterval) {
+        for _ in 0 ..< 3 {
+            report(elapsed: 53, at: 53 + reportLag)
+        }
+
+        expectPosition(lateBy: reportLag - 0.6)
+    }
+
+    @Test("a song joined midway while paused allows for a low report once it plays on")
+    func songJoinedPausedAllowsForLowReport() {
+        report(elapsed: 53, at: 60, isPlaying: false)
+        report(elapsed: 53, at: 60)
+        report(elapsed: 150, at: 151.19)
+
+        expectPosition(lateBy: 0.59)
+    }
+
+    /// The system only passes a report on when it is more than a second from
+    /// the last one, so the earlier of the two is nearly right.
+    @Test("a second report settles where a song joined midway is", arguments: [(53, 54.19, 60, 60.1), (53, 53.1, 60, 61.2)])
+    func secondReportSettlesJoinedSong(
+        firstElapsed: TimeInterval,
+        firstOffset: TimeInterval,
+        secondElapsed: TimeInterval,
+        secondOffset: TimeInterval
+    ) {
+        report(elapsed: firstElapsed, at: firstOffset)
+        report(elapsed: secondElapsed, at: secondOffset)
+        report(elapsed: secondElapsed, at: secondOffset)
+
+        expectPosition(lateBy: 0.1)
+    }
+
+    @Test("a seek in a song joined midway is followed")
+    func seekInJoinedSongIsFollowed() {
+        report(elapsed: 53, at: 54.19)
+        report(elapsed: 30, at: 60)
+
+        expectPosition(lateBy: 30)
+    }
+
+    /// Nothing says their reports are low.
+    @Test("a song joined midway in another app is where the app says", arguments: [53, 53.4])
+    func songJoinedInAnotherApplicationIsTakenAtItsWord(elapsed: TimeInterval) {
+        report(elapsed: elapsed, at: 54.5, bundleIdentifier: "com.apple.Music")
+
+        expectPosition(lateBy: 54.5 - elapsed)
+    }
+
     /// A report that `elapsed` had played `offset` seconds after `songStart`.
-    private func report(elapsed: TimeInterval, at offset: TimeInterval, isPlaying: Bool = true, title: String = "Song") {
+    private func report(
+        elapsed: TimeInterval,
+        at offset: TimeInterval,
+        isPlaying: Bool = true,
+        title: String = "Song",
+        bundleIdentifier: String = "com.tencent.QQMusicMac"
+    ) {
         adapters.current.report(.track(
             title,
             isPlaying: isPlaying,
             elapsed: elapsed,
-            sampledAt: songStart.addingTimeInterval(offset)
+            sampledAt: songStart.addingTimeInterval(offset),
+            bundleIdentifier: bundleIdentifier
         ))
     }
 
@@ -178,7 +246,13 @@ struct SystemMediaPositionTests {
 }
 
 extension TrackInfo {
-    static func track(_ title: String, isPlaying: Bool, elapsed: TimeInterval, sampledAt timestamp: Date) -> TrackInfo {
+    static func track(
+        _ title: String,
+        isPlaying: Bool,
+        elapsed: TimeInterval,
+        sampledAt timestamp: Date,
+        bundleIdentifier: String = "com.tencent.QQMusicMac"
+    ) -> TrackInfo {
         let payload: [String: Any] = [
             "title": title,
             "artist": "Artist",
@@ -187,7 +261,7 @@ extension TrackInfo {
             "durationMicros": 296_000_000.0,
             "elapsedTimeMicros": elapsed * 1_000_000,
             "timestampEpochMicros": timestamp.timeIntervalSince1970 * 1_000_000,
-            "bundleIdentifier": "com.tencent.QQMusicMac",
+            "bundleIdentifier": bundleIdentifier,
         ]
         let data = try! JSONSerialization.data(withJSONObject: payload)
         return try! JSONDecoder().decode(TrackInfo.self, from: data)
