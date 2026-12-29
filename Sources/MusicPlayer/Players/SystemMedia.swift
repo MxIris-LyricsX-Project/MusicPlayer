@@ -255,7 +255,7 @@ extension MusicPlayers {
             case .playing:
                 if trackWillChange {
                     // The position so far is the previous track's.
-                    newState = info.startTime.map(PlaybackState.playing) ?? .stopped
+                    newState = startDate(forFirst: positionSample, of: info).map(PlaybackState.playing) ?? .stopped
                     isWeighed = true
                 } else if case .paused(let pausedTime) = playbackState {
                     // Resuming from pause. The dict's start time is `timestamp −
@@ -266,15 +266,20 @@ extension MusicPlayers {
                     // refresh corrects it. The paused time is the accurate resume
                     // position, so seed the playing clock from it instead.
                     newState = .playing(time: pausedTime)
-                    positionTracker.positionDidChange()
+                    positionTracker.playbackDidResume()
                 } else if let positionSample, case .playing(let start) = playbackState {
                     newState = .playing(start: positionTracker.startDate(for: positionSample, current: start))
                     isWeighed = true
                 } else {
-                    newState = info.startTime.map(PlaybackState.playing) ?? .stopped
+                    newState = startDate(forFirst: positionSample, of: info).map(PlaybackState.playing) ?? .stopped
                 }
             case .paused:
                 if trackWillChange {
+                    // Only noted, for when the track plays on: how long it
+                    // has been paused is not known.
+                    if let positionSample {
+                        positionTracker.startDate(forFirst: positionSample)
+                    }
                     newState = .paused(time: info._elapsedTime ?? 0)
                     isWeighed = true
                 } else if playbackState.isPlaying {
@@ -341,6 +346,13 @@ extension MusicPlayers {
                 currentTrack = newTrack
                 lastArtworkData = newArtworkData
             }
+        }
+
+        /// When the track `info` reports playing would have started, going by
+        /// its first report alone.
+        private func startDate(forFirst positionSample: PlaybackPositionSample?, of info: MRNowPlayingInfo) -> Date? {
+            guard let positionSample else { return info.startTime }
+            return positionTracker.startDate(forFirst: positionSample)
         }
 
         private func handleNowPlayingApplicationPlaybackStateDidChange(for notification: Notification) {
