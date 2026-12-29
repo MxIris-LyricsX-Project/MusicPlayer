@@ -176,8 +176,11 @@ final class StandInAdapters {
         all.last!
     }
 
-    func makeSystemMedia() -> MusicPlayers.SystemMedia? {
-        MusicPlayers.SystemMedia(allowsApplicationBundleIdentifiers: ["com.foobar2000.mac"]) { _ in
+    func makeSystemMedia(resuming positionRecord: MusicPlayers.SystemMedia.PositionRecord? = nil) -> MusicPlayers.SystemMedia? {
+        MusicPlayers.SystemMedia(
+            allowsApplicationBundleIdentifiers: ["com.foobar2000.mac"],
+            resuming: positionRecord
+        ) { _ in
             let adapter = StandInAdapter()
             self.all.append(adapter)
             return adapter

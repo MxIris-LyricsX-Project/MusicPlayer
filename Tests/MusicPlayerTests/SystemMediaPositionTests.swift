@@ -221,6 +221,126 @@ struct SystemMediaPositionTests {
         expectPosition(lateBy: 54.5 - elapsed)
     }
 
+    // MARK: Starting again in the same song
+
+    /// The host had followed the song from its start and did not fall for the
+    /// low report. Started again, it finds only that one.
+    @Test("a host started again goes on from where it was")
+    func restartedHostKeepsPosition() throws {
+        report(elapsed: 0, at: 0)
+        report(elapsed: 53, at: 54.19)
+
+        let restarted = try restart()
+        report(elapsed: 53, at: 54.19)
+
+        expectPosition(of: restarted, lateBy: 0)
+    }
+
+    @Test("a host started again while paused is where playback stopped")
+    func restartedHostKeepsPausedPosition() throws {
+        report(elapsed: 0, at: 0)
+        report(elapsed: 53, at: 54.19)
+        report(elapsed: 53, at: 54.19, isPlaying: false)
+        let pausedTime = systemMedia.playbackState.time
+
+        let restarted = try restart()
+        report(elapsed: 53, at: 54.19, isPlaying: false)
+
+        #expect(restarted.playbackState == .paused(time: pausedTime))
+        #expect(abs(pausedTime - 160) < 0.3)
+    }
+
+    @Test("low reports after starting again still do not move the position")
+    func restartedHostStillWeighsReports() throws {
+        report(elapsed: 0, at: 0)
+        report(elapsed: 53, at: 54.19)
+
+        let restarted = try restart()
+        report(elapsed: 53, at: 54.19)
+        report(elapsed: 117, at: 118.19)
+
+        expectPosition(of: restarted, lateBy: 0)
+    }
+
+    /// The player was moved, or another song came on, while the host was gone.
+    @Test("what was recorded for another report is not used")
+    func recordOfAnotherReportIsIgnored() throws {
+        report(elapsed: 0, at: 0)
+
+        let restarted = try restart()
+        report(elapsed: 30, at: 60.6)
+
+        expectPosition(of: restarted, lateBy: 30)
+    }
+
+    @Test("what was recorded for another song is not used")
+    func recordOfAnotherSongIsIgnored() throws {
+        report(elapsed: 0, at: 0)
+        report(elapsed: 53, at: 54.19)
+
+        let restarted = try restart()
+        report(elapsed: 53, at: 54.19, title: "Next Song")
+
+        expectPosition(of: restarted, lateBy: 0.59)
+    }
+
+    /// Playback paused while the host was gone, nobody knows when.
+    @Test("a position recorded while playing is not used once paused")
+    func recordOfPlayingIsIgnoredOncePaused() throws {
+        report(elapsed: 0, at: 0)
+        report(elapsed: 53, at: 54.19)
+
+        let restarted = try restart()
+        report(elapsed: 53, at: 54.19, isPlaying: false)
+
+        #expect(restarted.playbackState == .paused(time: 53))
+    }
+
+    @Test("a position that is only put in the middle is not recorded")
+    func estimateIsNotRecorded() {
+        report(elapsed: 53, at: 54.19)
+        #expect(systemMedia.positionRecord == nil)
+
+        report(elapsed: 60, at: 60.1)
+        #expect(systemMedia.positionRecord != nil)
+    }
+
+    /// The poll repeats the last report every second.
+    @Test("the record is published when it changes and not with each poll")
+    func recordIsPublishedOnChange() {
+        var publishedCount = 0
+        let observation = systemMedia.positionRecordDidChange.sink { _ in publishedCount += 1 }
+        for _ in 0 ..< 3 {
+            report(elapsed: 0, at: 0)
+        }
+        #expect(publishedCount == 1)
+
+        report(elapsed: 53, at: 54.19)
+        #expect(publishedCount == 2)
+        #expect(systemMedia.positionRecord != nil)
+        observation.cancel()
+    }
+
+    @Test("a seek by the host is recorded")
+    func hostSeekIsRecorded() throws {
+        report(elapsed: 0, at: 0)
+        systemMedia.playbackTime -= 30
+
+        let restarted = try restart()
+        report(elapsed: 0, at: 0)
+
+        expectPosition(of: restarted, lateBy: 30)
+    }
+
+    /// A new host given what the last one recorded, the way it comes back
+    /// from the host's preferences.
+    private func restart() throws -> MusicPlayers.SystemMedia {
+        let record = try #require(systemMedia.positionRecord)
+        let storedRecord = try JSONEncoder().encode(record)
+        let restoredRecord = try JSONDecoder().decode(MusicPlayers.SystemMedia.PositionRecord.self, from: storedRecord)
+        return try #require(adapters.makeSystemMedia(resuming: restoredRecord))
+    }
+
     /// A report that `elapsed` had played `offset` seconds after `songStart`.
     private func report(
         elapsed: TimeInterval,
@@ -238,9 +358,13 @@ struct SystemMediaPositionTests {
         ))
     }
 
-    private func expectPosition(lateBy delay: TimeInterval, sourceLocation: SourceLocation = #_sourceLocation) {
+    private func expectPosition(
+        of restartedSystemMedia: MusicPlayers.SystemMedia? = nil,
+        lateBy delay: TimeInterval,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) {
         let expectedPosition = Date().timeIntervalSince(songStart) - delay
-        let error = systemMedia.playbackState.time - expectedPosition
+        let error = (restartedSystemMedia ?? systemMedia).playbackState.time - expectedPosition
         #expect(abs(error) < 0.3, "off by \(error) s", sourceLocation: sourceLocation)
     }
 }
