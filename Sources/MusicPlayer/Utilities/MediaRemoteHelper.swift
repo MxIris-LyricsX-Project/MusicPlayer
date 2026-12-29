@@ -187,7 +187,15 @@ struct MRNowPlayingInfo {
     /// The position the player sampled, if it says when it did.
     var positionSample: PlaybackPositionSample? {
         guard let _elapsedTime, let _timestamp else { return nil }
-        return PlaybackPositionSample(timestamp: _timestamp, elapsedTime: _elapsedTime)
+        // 0 is where a song starts, not a second cut short.
+        let isCutToWholeSecond = _elapsedTime >= 1
+            && _elapsedTime == _elapsedTime.rounded(.down)
+            && playingApplicationBundleIdentifier.map(PlaybackPositionTracker.wholeSecondReportingApplications.contains) == true
+        return PlaybackPositionSample(
+            timestamp: _timestamp,
+            elapsedTime: _elapsedTime,
+            isCutToWholeSecond: isCutToWholeSecond
+        )
     }
 
     var startTime: Date? {

@@ -62,6 +62,12 @@ extension MusicPlayers {
 
         private var positionTracker = PlaybackPositionTracker()
 
+        private let positionRecordSubject = CurrentValueSubject<PositionRecord?, Never>(nil)
+
+        /// What an earlier player recorded, until the first track plays or is
+        /// paused.
+        private var resumedPositionRecord: PositionRecord?
+
         // Track raw NowPlayingInfo artwork data so we can detect artwork-only
         // updates within the same track id. Some sources (notably iOS-on-Mac
         // apps and any app that lazy-loads artwork) deliver the new song's
@@ -110,15 +116,27 @@ extension MusicPlayers {
             return min(previousDelay * 2, maximumListenerRestartDelay)
         }
 
-        public convenience init?(allowsApplicationBundleIdentifiers: [String] = []) {
-            self.init(allowsApplicationBundleIdentifiers: allowsApplicationBundleIdentifiers) {
+        /// - Parameter positionRecord: The last `positionRecord` of the player
+        ///   this one takes over from, in this launch of the host or an
+        ///   earlier one. Used if the same song is still playing from the same
+        ///   report.
+        public convenience init?(
+            allowsApplicationBundleIdentifiers: [String] = [],
+            resuming positionRecord: PositionRecord? = nil
+        ) {
+            self.init(allowsApplicationBundleIdentifiers: allowsApplicationBundleIdentifiers, resuming: positionRecord) {
                 MediaController(bundleIdentifiers: $0)
             }
         }
 
-        init?(allowsApplicationBundleIdentifiers: [String], makeAdapter: @escaping ([String]) -> SystemMediaAdapter) {
+        init?(
+            allowsApplicationBundleIdentifiers: [String],
+            resuming positionRecord: PositionRecord? = nil,
+            makeAdapter: @escaping ([String]) -> SystemMediaAdapter
+        ) {
             self.makeAdapter = makeAdapter
             self.allowsApplicationBundleIdentifiers = allowsApplicationBundleIdentifiers
+            self.resumedPositionRecord = positionRecord
             if usesAdapter {
                 setupAdapterController()
                 // Pick up the host-side debug toggle without forcing host code
@@ -245,17 +263,26 @@ extension MusicPlayers {
             if trackWillChange {
                 positionTracker.reset()
             }
-            defer { positionTracker.record(positionSample) }
+            defer {
+                positionTracker.record(positionSample)
+                updatePositionRecord()
+            }
 
             let newState: PlaybackState
             /// Whether `newState` is already the outcome of weighing a small
             /// difference, and not to be dropped for being small.
             var isWeighed = false
+            let resumedState = trackWillChange || playbackState == .stopped
+                ? takeResumedState(trackIdentifier: newTrack?.id, positionSample: positionSample)
+                : nil
             switch systemPlaybackState {
             case .playing:
-                if trackWillChange {
+                if let resumedState {
+                    newState = resumedState
+                    isWeighed = true
+                } else if trackWillChange {
                     // The position so far is the previous track's.
-                    newState = info.startTime.map(PlaybackState.playing) ?? .stopped
+                    newState = startDate(forFirst: positionSample, of: info).map(PlaybackState.playing) ?? .stopped
                     isWeighed = true
                 } else if case .paused(let pausedTime) = playbackState {
                     // Resuming from pause. The dict's start time is `timestamp −
@@ -266,15 +293,23 @@ extension MusicPlayers {
                     // refresh corrects it. The paused time is the accurate resume
                     // position, so seed the playing clock from it instead.
                     newState = .playing(time: pausedTime)
-                    positionTracker.positionDidChange()
+                    positionTracker.playbackDidResume()
                 } else if let positionSample, case .playing(let start) = playbackState {
                     newState = .playing(start: positionTracker.startDate(for: positionSample, current: start))
                     isWeighed = true
                 } else {
-                    newState = info.startTime.map(PlaybackState.playing) ?? .stopped
+                    newState = startDate(forFirst: positionSample, of: info).map(PlaybackState.playing) ?? .stopped
                 }
             case .paused:
-                if trackWillChange {
+                if let resumedState {
+                    newState = resumedState
+                    isWeighed = true
+                } else if trackWillChange {
+                    // Only noted, for when the track plays on: how long it
+                    // has been paused is not known.
+                    if let positionSample {
+                        positionTracker.startDate(forFirst: positionSample)
+                    }
                     newState = .paused(time: info._elapsedTime ?? 0)
                     isWeighed = true
                 } else if playbackState.isPlaying {
@@ -343,6 +378,60 @@ extension MusicPlayers {
             }
         }
 
+        /// The state the player this one takes over from left the track in, if
+        /// the track is still in it: the same song, playing or paused as it
+        /// was, and no report since.
+        private func takeResumedState(
+            trackIdentifier: String?,
+            positionSample: PlaybackPositionSample?
+        ) -> PlaybackState? {
+            guard let resumedPositionRecord,
+                  let trackIdentifier,
+                  systemPlaybackState == .playing || systemPlaybackState == .paused
+            else { return nil }
+            self.resumedPositionRecord = nil
+            guard resumedPositionRecord.trackIdentifier == trackIdentifier,
+                  let positionSample, resumedPositionRecord.isBased(on: positionSample)
+            else { return nil }
+            switch (resumedPositionRecord.position, systemPlaybackState) {
+            case (.playing(let start), .playing):
+                return .playing(start: start)
+            case (.paused(let time), .paused):
+                return .paused(time: time)
+            default:
+                return nil
+            }
+        }
+
+        /// Keeps `positionRecord` up to date. A position that is only an
+        /// estimate is left out: another player makes the same one from the
+        /// same report.
+        private func updatePositionRecord() {
+            guard let trackIdentifier = currentTrack?.id,
+                  let lastSample = positionTracker.lastSample,
+                  !positionTracker.isEstimate
+            else { return }
+            let position: PositionRecord.Position
+            switch playbackState {
+            case .playing(let start):
+                position = .playing(start: start)
+            case .paused(let time):
+                position = .paused(time: time)
+            case .stopped, .fastForwarding, .rewinding:
+                return
+            }
+            let positionRecord = PositionRecord(trackIdentifier: trackIdentifier, sample: lastSample, position: position)
+            guard positionRecord != positionRecordSubject.value else { return }
+            positionRecordSubject.send(positionRecord)
+        }
+
+        /// When the track `info` reports playing would have started, going by
+        /// its first report alone.
+        private func startDate(forFirst positionSample: PlaybackPositionSample?, of info: MRNowPlayingInfo) -> Date? {
+            guard let positionSample else { return info.startTime }
+            return positionTracker.startDate(forFirst: positionSample)
+        }
+
         private func handleNowPlayingApplicationPlaybackStateDidChange(for notification: Notification) {
             guard let info = notification.userInfo else {
                 clearCurrentTrack()
@@ -392,6 +481,18 @@ extension MusicPlayers.SystemMedia: MusicPlayerProtocol {
         return currentTrackPlayerBundleID
     }
 
+    /// Where the current track is, for the player that takes over from this
+    /// one: pass it to `init(allowsApplicationBundleIdentifiers:resuming:)`.
+    /// The track before's until this one's position is known.
+    public var positionRecord: PositionRecord? {
+        return positionRecordSubject.value
+    }
+
+    /// `positionRecord`, now and whenever it changes: a few times a song.
+    public var positionRecordDidChange: AnyPublisher<PositionRecord, Never> {
+        return positionRecordSubject.compactMap { $0 }.eraseToAnyPublisher()
+    }
+
     public var playbackTime: TimeInterval {
         get {
             return playbackState.time
@@ -404,6 +505,7 @@ extension MusicPlayers.SystemMedia: MusicPlayerProtocol {
             }
             playbackState = playbackState.withTime(newValue)
             positionTracker.positionDidChange()
+            updatePositionRecord()
         }
     }
 
